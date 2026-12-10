@@ -1,22 +1,21 @@
-import os
-
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
 from app.core.database import reset_db_engine
 from app.core.logging import redact_mapping, sanitize_message
 from app.main import create_app
+from tests.conftest import SyncASGITestClient
 
 
-def test_health_endpoint(client: TestClient) -> None:
+def test_health_endpoint(client: SyncASGITestClient) -> None:
     response = client.get("/api/v1/health")
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
     assert data["service"] == "rankup-api"
+    assert "environment" not in data
     assert "timestamp" in data
 
 
@@ -26,8 +25,7 @@ def test_health_db_without_database_url_returns_safe_503(
     monkeypatch.setenv("DATABASE_URL", "")
     get_settings.cache_clear()
     reset_db_engine()
-    app = create_app()
-    client = TestClient(app)
+    client = SyncASGITestClient(create_app())
 
     response = client.get("/api/v1/health/db")
     assert response.status_code == 503
@@ -39,19 +37,7 @@ def test_health_db_without_database_url_returns_safe_503(
     assert "postgres" not in body["error"]["message"].lower()
 
 
-@pytest.mark.skipif(
-    not os.getenv("DATABASE_URL"),
-    reason="DATABASE_URL is not configured; skipping live database health check.",
-)
-def test_health_db_with_configured_database(client: TestClient) -> None:
-    response = client.get("/api/v1/health/db")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "ok"
-    assert data["database"] == "connected"
-
-
-def test_http_404_error_shape(client: TestClient) -> None:
+def test_http_404_error_shape(client: SyncASGITestClient) -> None:
     response = client.get("/api/v1/nonexistent-endpoint")
     assert response.status_code == 404
     body = response.json()
@@ -60,11 +46,11 @@ def test_http_404_error_shape(client: TestClient) -> None:
     assert body["error"]["code"] == "RESOURCE_NOT_FOUND"
 
 
-def test_validation_422_error_shape(client: TestClient) -> None:
+def test_validation_422_error_shape(client: SyncASGITestClient) -> None:
     class SamplePayload(BaseModel):
         count: int
 
-    app: FastAPI = client.app  # type: ignore[assignment]
+    app: FastAPI = client.app
 
     @app.post("/api/v1/_test-validation")
     def _validate(payload: SamplePayload) -> dict[str, int]:
@@ -79,8 +65,8 @@ def test_validation_422_error_shape(client: TestClient) -> None:
     assert isinstance(body["error"]["details"], list)
 
 
-def test_unexpected_500_error_shape_hides_internals(client: TestClient) -> None:
-    app: FastAPI = client.app  # type: ignore[assignment]
+def test_unexpected_500_error_shape_hides_internals(client: SyncASGITestClient) -> None:
+    app: FastAPI = client.app
 
     @app.get("/api/v1/_test-crash")
     def _crash() -> None:
@@ -99,7 +85,7 @@ def test_unexpected_500_error_shape_hides_internals(client: TestClient) -> None:
 
 
 def test_cors_allows_configured_origin_and_blocks_disallowed_origin(
-    client: TestClient,
+    client: SyncASGITestClient,
 ) -> None:
     allowed = client.get(
         "/api/v1/health",

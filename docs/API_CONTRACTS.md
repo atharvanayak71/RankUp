@@ -54,6 +54,7 @@ All `4xx` and `5xx` responses return:
 | `422` | Unprocessable Entity | Pydantic schema / field validation failure |
 | `429` | Too Many Requests | Rate limit exceeded |
 | `500` | Internal Server Error | Unexpected unhandled server failure |
+| `503` | Service Unavailable | Dependent service (e.g. PostgreSQL) unavailable |
 
 ---
 
@@ -64,6 +65,20 @@ All `4xx` and `5xx` responses return:
 #### `GET /api/v1/health`
 - **Auth**: None | **Role**: Public
 - **Request**: None
+- **Response (`200 OK`)** *(does not expose `environment` or internal host details)*:
+```json
+{
+  "status": "ok",
+  "service": "rankup-api",
+  "timestamp": "2026-12-09T10:30:00Z"
+}
+```
+- **Status Codes**: `200`
+- **Validation Rules**: None.
+
+#### `GET /api/v1/health/db`
+- **Auth**: None | **Role**: Public
+- **Request**: None
 - **Response (`200 OK`)**:
 ```json
 {
@@ -72,8 +87,8 @@ All `4xx` and `5xx` responses return:
   "timestamp": "2026-12-09T10:30:00Z"
 }
 ```
-- **Status Codes**: `200`, `500` (if DB health probe fails)
-- **Validation Rules**: None.
+- **Status Codes**: `200`, `503` (`DATABASE_UNAVAILABLE`, safe message with zero connection details)
+- **Validation Rules**: Executes `SELECT 1`.
 
 ---
 

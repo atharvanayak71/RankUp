@@ -4,6 +4,7 @@ from fastapi import status
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -27,6 +28,31 @@ def normalize_psycopg_url(raw_url: str) -> str:
     return raw_url
 
 
+def create_psycopg_engine(raw_url: str, *, use_null_pool: bool = False) -> Engine:
+    """
+    Build a SQLAlchemy Engine for Supabase PostgreSQL using psycopg v3.
+    Sets prepare_threshold=None so Supavisor transaction pooling (port 6543)
+    does not conflict with server-side prepared statements.
+    """
+    db_url = normalize_psycopg_url(raw_url)
+    connect_args = {"connect_timeout": 5, "prepare_threshold": None}
+    if use_null_pool:
+        return create_engine(
+            db_url,
+            poolclass=NullPool,
+            pool_pre_ping=True,
+            connect_args=connect_args,
+        )
+    return create_engine(
+        db_url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        pool_recycle=300,
+        connect_args=connect_args,
+    )
+
+
 def reset_db_engine() -> None:
     """Dispose cached engine/sessionmaker (useful in tests when env changes)."""
     global _engine, _session_factory
@@ -47,15 +73,7 @@ def get_engine() -> Engine | None:
     if not raw_url:
         return None
 
-    db_url = normalize_psycopg_url(raw_url)
-    _engine = create_engine(
-        db_url,
-        pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=5,
-        pool_recycle=300,
-        connect_args={"connect_timeout": 5},
-    )
+    _engine = create_psycopg_engine(raw_url)
     _session_factory = sessionmaker(
         bind=_engine,
         autocommit=False,

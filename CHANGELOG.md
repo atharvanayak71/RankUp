@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 2A — Database Models, Migration, Seed & DB Tests** (2026-12-10):
+  - Updated `docs/DATABASE_SCHEMA.md`, `docs/DECISION_LOG.md`, `docs/ARCHITECTURE.md`, and `docs/API_CONTRACTS.md` with schema amendments S1–S10, Supabase pooler/IPv6 notes, and `/api/v1/health` update.
+  - Added root `.gitattributes` (`* text=auto`) and updated `.env.example` with optional `DIRECT_DATABASE_URL` and `TEST_DATABASE_URL`.
+  - Implemented typed SQLAlchemy 2.x models (`backend/app/models/`) across all 6 domain modules (32 tables) with deterministic `naming_convention`, `lazy="raise"`, `varchar` + `CHECK` constraints, and shared `enums.py`.
+  - Configured `psycopg` v3 `prepare_threshold=None` for Supabase pooler compatibility, added `DIRECT_DATABASE_URL` support in `migrations/env.py`, and created initial Alembic migration `20261210_0001` with S1–S10 and RLS enabled on all 32 tables.
+  - Added idempotent `backend/scripts/seed.py` (21 DSA topics, 3 disabled placeholder languages, 24 aptitude categories, 4 placement tracks).
+  - Removed `"environment"` from `GET /api/v1/health`, resolved `TestClient` deprecation warning in `pytest` via `httpx.ASGITransport`, and added `TEST_DATABASE_URL`-isolated DB/constraint/RLS/seed tests.
 - **Phase 1 — Project Setup (Local)** (2026-12-09):
   - Created Python virtual environment (`backend/venv/`, git-ignored) and pinned `backend/requirements.txt`.
   - Scaffolded FastAPI modular monolith under `backend/app/` (`api/v1/`, `core/`, `models/`, `schemas/`, `services/`, `repositories/`, `integrations/`, `workers/`, `utils/`) with module placeholder packages.

@@ -26,6 +26,7 @@ erDiagram
     problems ||--o{ submissions : "attempted by"
     languages ||--o{ submissions : "compiled with"
     contests |o--o{ submissions : "scoped to"
+    contest_problems |o--o{ submissions : "validates contest problem"
     submissions ||--o{ submission_test_results : "records"
     test_cases |o--o{ submission_test_results : "evaluated in"
 
@@ -68,10 +69,12 @@ erDiagram
         text password_hash
         varchar role
         text avatar_url
+        varchar timezone
         boolean is_email_verified
         boolean is_active
         timestamptz created_at
         timestamptz last_login_at
+        timestamptz deleted_at
     }
     user_settings {
         uuid user_id PK,FK
@@ -95,7 +98,7 @@ erDiagram
         varchar action
         varchar entity_type
         uuid entity_id
-        jsonb metadata
+        jsonb details
         timestamptz created_at
     }
     topics {
@@ -319,6 +322,7 @@ erDiagram
         uuid attempt_id PK,FK
         uuid question_id PK,FK
         uuid selected_option_id FK
+        int position
         boolean is_correct
         int time_spent_seconds
     }
@@ -329,26 +333,31 @@ erDiagram
 ## Domain 1: Identity & Auth
 
 ### `users`
-- **Purpose**: Core user account credentials, identity, role, and account status.
+- **Purpose**: Core user account credentials, identity, role, timezone, soft-anonymization timestamp, and account status.
+- **Account Deletion Policy**: **ANONYMIZE** on account deletion (set `deleted_at = now()`, `is_active = false`, scrub `email` / `username` / `avatar_url`, and revoke all `refresh_tokens`), while preserving `submissions` and `contest_results` for historical/contest integrity. Scrubbed `username` values must remain compliant with `^[A-Za-z0-9_]{3,32}$` (e.g., `deleted_<16_hex_chars>`). Hard deletes are admin-only and out of scope.
 - **Primary Key**: `id`
-- **Unique Constraints**:
-  - `uq_users_username_lower`: `UNIQUE (LOWER(username))` (case-insensitive)
-  - `uq_users_email_lower`: `UNIQUE (LOWER(email))` (case-insensitive)
-- **Check Constraints**: `role IN ('user', 'admin')`
+- **Unique Indexes** *(explicitly created as functional unique indexes on `lower(...)`, not table constraints)*:
+  - `uq_users_username_lower`: `CREATE UNIQUE INDEX uq_users_username_lower ON users (lower(username))`
+  - `uq_users_email_lower`: `CREATE UNIQUE INDEX uq_users_email_lower ON users (lower(email))`
+- **Check Constraints**:
+  - `username ~ '^[A-Za-z0-9_]{3,32}$'`
+  - `role IN ('user', 'admin')`
 - **Relationships**: 1:1 with `user_settings`, `user_stats`; 1:N with `refresh_tokens`, `submissions`, `point_events`, `daily_activity`, `user_achievements`, `bookmarks`, `contest_registrations`, `contest_attempts`, `contest_results`, `rating_history`, `aptitude_attempts`, `audit_logs`, `problems` (created), `contests` (created).
 
 | Column | PostgreSQL Type | Nullable | Default | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | NO | `gen_random_uuid()` | PK |
-| `username` | `varchar(32)` | NO | — | Case-insensitive unique via `LOWER(username)` |
-| `email` | `varchar(255)` | NO | — | Case-insensitive unique via `LOWER(email)` |
+| `username` | `varchar(32)` | NO | — | Case-insensitive unique via `uq_users_username_lower`; `^[A-Za-z0-9_]{3,32}$` |
+| `email` | `varchar(255)` | NO | — | Case-insensitive unique via `uq_users_email_lower` |
 | `password_hash` | `text` | NO | — | Argon2id encoded hash |
 | `role` | `varchar(16)` | NO | `'user'` | `'user' \| 'admin'` |
 | `avatar_url` | `text` | YES | `NULL` | Optional profile image URL |
+| `timezone` | `varchar(64)` | NO | `'UTC'` | IANA timezone name; `daily_activity.activity_date` and streaks are computed in this timezone |
 | `is_email_verified` | `boolean` | NO | `false` | Activated in Phase 2b |
-| `is_active` | `boolean` | NO | `true` | Soft disable / ban flag |
+| `is_active` | `boolean` | NO | `true` | Soft disable / ban / anonymization flag |
 | `created_at` | `timestamptz` | NO | `now()` | UTC |
 | `last_login_at` | `timestamptz` | YES | `NULL` | Updated on successful login |
+| `deleted_at` | `timestamptz` | YES | `NULL` | Populated when account is anonymized |
 
 ### `user_settings`
 - **Purpose**: Per-user UI theme and notification preferences.
@@ -398,7 +407,7 @@ erDiagram
 | `action` | `varchar(64)` | NO | — | e.g. `'problem.publish'`, `'token.reuse_detected'` |
 | `entity_type` | `varchar(64)` | NO | — | Target table/domain name |
 | `entity_id` | `uuid` | YES | `NULL` | Target entity UUID |
-| `metadata` | `jsonb` | NO | `'{}'::jsonb` | Non-secret contextual payload |
+| `details` | `jsonb` | NO | `'{}'::jsonb` | Non-secret contextual payload (renamed from `metadata`) |
 | `created_at` | `timestamptz` | NO | `now()` | UTC |
 
 ---
@@ -528,13 +537,17 @@ erDiagram
   - `problem_id` -> `problems(id)` `ON DELETE RESTRICT`
   - `language_id` -> `languages(id)` `ON DELETE RESTRICT`
   - `contest_id` -> `contests(id)` `ON DELETE SET NULL`
+  - `(contest_id, problem_id)` -> `contest_problems(contest_id, problem_id)` `MATCH SIMPLE` `ON DELETE RESTRICT` (allows `contest_id IS NULL` for practice submissions; enforces that contest submissions target a problem belonging to that contest)
 - **Check Constraints**:
   - `status IN ('pending', 'running', 'completed', 'system_error')`
   - `verdict IS NULL OR verdict IN ('accepted', 'wrong_answer', 'time_limit_exceeded', 'memory_limit_exceeded', 'runtime_error', 'compilation_error')`
+  - `(status = 'completed' AND verdict IS NOT NULL) OR (status <> 'completed' AND verdict IS NULL)`
+  - `length(source_code) <= 65536`
 - **Indexes**:
   - `idx_submissions_user_created (user_id, created_at DESC)`
   - `idx_submissions_problem_user (problem_id, user_id)`
   - `idx_submissions_contest_user (contest_id, user_id)`
+  - `idx_submissions_contest_problem (contest_id, problem_id)`
   - `idx_submissions_language_id (language_id)`
   - `idx_submissions_status_created (status, created_at)` (supports stuck-submission cleanup job)
 - **Relationships**: N:1 to `users`, `problems`, `languages`, `contests` (optional); 1:N to `submission_test_results`.
@@ -613,13 +626,13 @@ erDiagram
 | `medium_solved` | `integer` | NO | `0` | Distinct medium solves |
 | `hard_solved` | `integer` | NO | `0` | Distinct hard solves |
 | `practice_points` | `integer` | NO | `0` | Sum of `point_events.points` |
-| `current_streak` | `integer` | NO | `0` | Consecutive active UTC days |
-| `longest_streak` | `integer` | NO | `0` | Peak consecutive active UTC days |
+| `current_streak` | `integer` | NO | `0` | Consecutive active days (in `users.timezone`) |
+| `longest_streak` | `integer` | NO | `0` | Peak consecutive active days (in `users.timezone`) |
 | `current_rating` | `integer` | NO | `1200` | Initial contest rating `1200` |
-| `last_active_date` | `date` | YES | `NULL` | UTC date of last qualifying activity |
+| `last_active_date` | `date` | YES | `NULL` | Date of last qualifying activity (in `users.timezone`) |
 
 ### `daily_activity`
-- **Purpose**: Daily UTC activity rollup used to render contribution heatmaps and calculate streaks.
+- **Purpose**: Daily activity rollup (computed in each user's `users.timezone`, defaulting to `'UTC'`) used to render contribution heatmaps and calculate streaks.
 - **Primary Key**: Composite `(user_id, activity_date)`
 - **Foreign Keys**: `user_id` -> `users(id)` `ON DELETE CASCADE`
 - **Indexes**: Covered by PK `(user_id, activity_date)`.
@@ -627,9 +640,9 @@ erDiagram
 | Column | PostgreSQL Type | Nullable | Default | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `user_id` | `uuid` | NO | — | Composite PK, FK -> `users(id)` |
-| `activity_date` | `date` | NO | — | Composite PK (UTC date) |
-| `submissions_count` | `integer` | NO | `0` | Total submissions on that UTC date |
-| `solved_count` | `integer` | NO | `0` | Accepted solves on that UTC date |
+| `activity_date` | `date` | NO | — | Composite PK (user's local date in `users.timezone`) |
+| `submissions_count` | `integer` | NO | `0` | Total submissions on that date |
+| `solved_count` | `integer` | NO | `0` | Accepted solves on that date |
 
 ### `achievements`
 - **Purpose**: Catalog of earnable platform badges and their rule metadata.
@@ -668,7 +681,7 @@ erDiagram
 - **Primary Key**: `id`
 - **Foreign Keys**: `created_by` -> `users(id)` `ON DELETE SET NULL`
 - **Unique Constraints**: `UNIQUE (slug)`
-- **Check Constraints**: `type IN ('scheduled', 'anytime')`, `duration_minutes > 0`, `end_time IS NULL OR start_time IS NULL OR end_time > start_time`
+- **Check Constraints**: `type IN ('scheduled', 'anytime')`, `duration_minutes > 0`, `end_time IS NULL OR start_time IS NULL OR end_time > start_time`, `type <> 'scheduled' OR (start_time IS NOT NULL AND end_time IS NOT NULL)`
 - **Indexes**: `idx_contests_type_start (type, start_time)`, `idx_contests_created_by (created_by)`
 - **Relationships**: N:1 (optional) to `users`; 1:N to `contest_problems`, `contest_registrations`, `contest_attempts`, `contest_results`, `rating_history`, `submissions`.
 
@@ -813,6 +826,7 @@ erDiagram
 - **Primary Key**: `id`
 - **Foreign Keys**: `question_id` -> `aptitude_questions(id)` `ON DELETE CASCADE`
 - **Unique Constraints**: `UNIQUE (question_id, label)`
+- **Partial Unique Index**: `uq_aptitude_options_one_correct` on `(question_id) WHERE is_correct = true` (guarantees at most one correct option per question at the DB level; "at least one" correct option is enforced by the service layer when publishing/updating questions).
 - **Indexes**: `idx_aptitude_options_question_id (question_id)`
 
 | Column | PostgreSQL Type | Nullable | Default | Notes |
@@ -873,7 +887,7 @@ erDiagram
   - `user_id` -> `users(id)` `ON DELETE CASCADE`
   - `track_id` -> `placement_tracks(id)` `ON DELETE SET NULL`
   - `category_id` -> `aptitude_categories(id)` `ON DELETE SET NULL`
-- **Check Constraints**: `mode IN ('timed', 'untimed')`
+- **Check Constraints**: `mode IN ('timed', 'untimed')`, `(mode = 'timed' AND deadline_at IS NOT NULL) OR (mode = 'untimed' AND deadline_at IS NULL)`
 - **Indexes**: `idx_aptitude_attempts_user_started (user_id, started_at DESC)`, `idx_aptitude_attempts_track_id (track_id)`, `idx_aptitude_attempts_category_id (category_id)`
 
 | Column | PostgreSQL Type | Nullable | Default | Notes |
@@ -890,19 +904,22 @@ erDiagram
 | `accuracy` | `numeric(5,2)` | YES | `NULL` | Percentage `0.00`–`100.00` |
 
 ### `aptitude_responses`
-- **Purpose**: User's selected option and timing per question within an aptitude attempt.
+- **Purpose**: User's selected option, display order, and timing per question within an aptitude attempt. All response rows for an attempt are pre-created when the attempt starts (`selected_option_id = NULL`), so the server knows deterministically which questions belong to the attempt and in what order.
 - **Primary Key**: Composite `(attempt_id, question_id)`
 - **Foreign Keys**:
   - `attempt_id` -> `aptitude_attempts(id)` `ON DELETE CASCADE`
   - `question_id` -> `aptitude_questions(id)` `ON DELETE RESTRICT`
   - `selected_option_id` -> `aptitude_options(id)` `ON DELETE SET NULL`
+- **Unique Constraints**: `UNIQUE (attempt_id, position)`
+- **Check Constraints**: `position > 0`, `time_spent_seconds >= 0`
 - **Indexes**: `idx_aptitude_responses_question_id (question_id)`, `idx_aptitude_responses_selected_option_id (selected_option_id)` (`attempt_id` covered by PK).
 
 | Column | PostgreSQL Type | Nullable | Default | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `attempt_id` | `uuid` | NO | — | Composite PK, FK -> `aptitude_attempts(id)` |
 | `question_id` | `uuid` | NO | — | Composite PK, FK -> `aptitude_questions(id)` |
-| `selected_option_id` | `uuid` | YES | `NULL` | FK -> `aptitude_options(id)` (`NULL` if skipped) |
+| `selected_option_id` | `uuid` | YES | `NULL` | FK -> `aptitude_options(id)` (`NULL` if unanswered/skipped) |
+| `position` | `integer` | NO | — | 1-based question order within the attempt |
 | `is_correct` | `boolean` | YES | `NULL` | Populated on submit |
 | `time_spent_seconds` | `integer` | NO | `0` | Client-reported active seconds |
 
@@ -932,7 +949,7 @@ PostgreSQL does **not** automatically index foreign keys. Every FK column below 
 | `test_cases` | `problem_id` | `UNIQUE (problem_id, position)` + `idx_test_cases_problem_sample` |
 | `problem_templates` | `problem_id`, `language_id` | PK `(problem_id, language_id)`, `idx_problem_templates_language_id` |
 | `bookmarks` | `user_id`, `problem_id` | PK `(user_id, problem_id)`, `idx_bookmarks_problem_id` |
-| `submissions` | `user_id`, `problem_id`, `language_id`, `contest_id` | `idx_submissions_user_created`, `idx_submissions_problem_user`, `idx_submissions_language_id`, `idx_submissions_contest_user` |
+| `submissions` | `user_id`, `problem_id`, `language_id`, `contest_id`, `(contest_id, problem_id)` | `idx_submissions_user_created`, `idx_submissions_problem_user`, `idx_submissions_language_id`, `idx_submissions_contest_user`, `idx_submissions_contest_problem` |
 | `submission_test_results` | `submission_id`, `test_case_id` | `idx_submission_test_results_submission_id`, `idx_submission_test_results_test_case_id` |
 | `point_events` | `user_id`, `problem_id` | `UNIQUE (user_id, problem_id)`, `idx_point_events_problem_id` |
 | `user_stats` | `user_id` | PK `(user_id)` |
@@ -956,12 +973,22 @@ PostgreSQL does **not** automatically index foreign keys. Every FK column below 
 
 ## Design Notes & Schema Improvements
 
-1. **Case-Insensitive Uniqueness without Extensions**: `users.username` and `users.email` use `varchar` plus functional unique indexes on `LOWER(username)` and `LOWER(email)` instead of PostgreSQL's `citext` extension, preserving display casing while avoiding extension-permission issues.
-2. **Safe Deletion Rules (`SET NULL` / `RESTRICT`)**:
+1. **Case-Insensitive Uniqueness via Functional Indexes (`users`)**: `users.username` and `users.email` use `varchar` plus explicit functional unique indexes `uq_users_username_lower` (`lower(username)`) and `uq_users_email_lower` (`lower(email)`)—written by hand in Alembic migrations rather than table constraints or the `citext` extension—preserving display casing while avoiding extension-permission issues.
+2. **Account Anonymization & Timezone Support (`users`)**: `users.timezone` (`'UTC'` default IANA zone) drives `daily_activity.activity_date` and streak calculations. Account deletion uses soft anonymization (`deleted_at`, `is_active = false`, scrubbing PII/tokens while keeping `username` compliant with `^[A-Za-z0-9_]{3,32}$`) so historical `submissions` and `contest_results` remain intact; hard deletes are admin-only and out of scope.
+3. **Reserved Keyword Avoidance (`audit_logs.details`)**: Renamed `audit_logs.metadata` to `audit_logs.details` because SQLAlchemy reserves `.metadata` on Declarative model classes.
+4. **Safe Deletion Rules (`SET NULL` / `RESTRICT`) & Contest Submission Integrity**:
    - `audit_logs.actor_user_id`, `problems.created_by`, and `contests.created_by` are nullable with `ON DELETE SET NULL` so removing an account never destroys content or audit history.
    - `submissions.problem_id`, `submissions.language_id`, `point_events.problem_id`, `contest_problems.problem_id`, `aptitude_questions.category_id`, and `aptitude_responses.question_id` use `ON DELETE RESTRICT` so published/referenced content cannot be hard-deleted out from under user history (use `is_published = false` / `is_enabled = false` instead).
+   - `submissions (contest_id, problem_id)` references `contest_problems (contest_id, problem_id)` using `MATCH SIMPLE` and `ON DELETE RESTRICT`, allowing `contest_id IS NULL` for practice submissions while rejecting contest submissions for problems not in that contest.
    - `submission_test_results.test_case_id` is nullable with `ON DELETE SET NULL` so test-case maintenance doesn't fail or erase historical submission rows.
-   - `aptitude_responses.selected_option_id` is nullable with `ON DELETE SET NULL` so skipped questions can be stored cleanly without dummy option IDs.
-3. **Additional Uniqueness & Integrity Checks**: Added `UNIQUE(problem_id, position)` on `test_cases`, `UNIQUE(contest_id, position)` on `contest_problems`, `UNIQUE(track_id, position)` on `track_sections`, `UNIQUE(question_id, label)` on `aptitude_options`, `UNIQUE(judge0_language_id)` and `UNIQUE(slug)` on `languages`, `UNIQUE(slug)` on `aptitude_categories` and `placement_tracks`, and `CHECK` constraints for all enum-like columns and positive limits.
-4. **Recomputable Cache (`user_stats`)**: `user_stats` is explicitly treated as a denormalized read cache; an admin/maintenance reconciliation job can recompute every column from `submissions`, `point_events`, `daily_activity`, and `rating_history`.
-5. **Postponed Tables**: Per `DEC-016`, `groups` and `group_members` are omitted from the MVP schema and deferred past Phase 12.
+   - `aptitude_responses.selected_option_id` is nullable with `ON DELETE SET NULL` so pre-created / skipped question rows can be stored cleanly without dummy option IDs.
+5. **Additional Uniqueness, Partial Indexes & Integrity Checks**:
+   - Partial unique index `uq_aptitude_options_one_correct` on `aptitude_options (question_id) WHERE is_correct = true` enforces at most one correct option per question ("at least one" is enforced by the service layer).
+   - Pre-created `aptitude_responses` rows include `position` (`UNIQUE(attempt_id, position)` and `position > 0`) so each attempt records its exact fixed question set at start time.
+   - `submissions` enforces `(status = 'completed' AND verdict IS NOT NULL) OR (status <> 'completed' AND verdict IS NULL)` and `length(source_code) <= 65536`.
+   - `aptitude_attempts` enforces `(mode = 'timed' AND deadline_at IS NOT NULL) OR (mode = 'untimed' AND deadline_at IS NULL)`.
+   - `contests` enforces `type <> 'scheduled' OR (start_time IS NOT NULL AND end_time IS NOT NULL)`.
+   - Added `UNIQUE(problem_id, position)` on `test_cases`, `UNIQUE(contest_id, position)` on `contest_problems`, `UNIQUE(track_id, position)` on `track_sections`, `UNIQUE(question_id, label)` on `aptitude_options`, `UNIQUE(judge0_language_id)` and `UNIQUE(slug)` on `languages`, `UNIQUE(slug)` on `aptitude_categories` and `placement_tracks`, and `CHECK` constraints for all enum-like columns and positive limits.
+6. **Row Level Security (RLS) on All Application Tables**: Every application table (all 32 tables) has `ENABLE ROW LEVEL SECURITY` enabled with **no policies** (and **without** `FORCE`). Because Supabase can expose `public`-schema tables through its PostgREST Data API (`anon`/`authenticated` roles), enabling RLS with zero policies denies all external Data API access by default, while the FastAPI backend connects with a privileged database role (`BYPASSRLS`) that is unaffected.
+7. **Recomputable Cache (`user_stats`)**: `user_stats` is explicitly treated as a denormalized read cache; an admin/maintenance reconciliation job can recompute every column from `submissions`, `point_events`, `daily_activity`, and `rating_history`.
+8. **Postponed Tables**: Per `DEC-016`, `groups` and `group_members` are omitted from the MVP schema and deferred past Phase 12.

@@ -1,59 +1,50 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
 
 from app.core.config import get_settings
-from app.core.database import normalize_psycopg_url
+from app.core.database import create_psycopg_engine, normalize_psycopg_url
+from app.models import Base
 
-# this is the Alembic Config object, which provides
-# access to the values within the .ini file in use.
+# Alembic Config object providing access to values within alembic.ini
 config = context.config
 
-# Interpret the config file for Python logging.
-# This line sets up loggers basically.
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Load DATABASE_URL from application settings (never hard-coded in alembic.ini)
-settings = get_settings()
-raw_database_url = settings.get_database_url()
-if not raw_database_url:
-    raise RuntimeError(
-        "DATABASE_URL is not configured. Set DATABASE_URL in backend/.env or environment before running Alembic."
-    )
-config.set_main_option("sqlalchemy.url", normalize_psycopg_url(raw_database_url))
+target_metadata = Base.metadata
 
-# add your model's MetaData object here
-# for 'autogenerate' support
-# from myapp import mymodel
-# target_metadata = mymodel.Base.metadata
-target_metadata = None
 
-# other values from the config, defined by the needs of env.py,
-# can be acquired:
-# my_important_option = config.get_main_option("my_important_option")
-# ... etc.
+def _resolve_migration_url() -> str:
+    """
+    Resolve the PostgreSQL connection string for Alembic.
+    If sqlalchemy.url was explicitly set programmatically (e.g. TEST_DATABASE_URL in tests),
+    use it; otherwise prefer DIRECT_DATABASE_URL and fall back to DATABASE_URL.
+    """
+    explicit_url = (config.get_main_option("sqlalchemy.url") or "").strip()
+    if explicit_url:
+        return explicit_url
+
+    settings = get_settings()
+    raw_database_url = settings.get_direct_or_database_url()
+    if not raw_database_url:
+        raise RuntimeError(
+            "Database URL is not configured. Set DIRECT_DATABASE_URL or DATABASE_URL "
+            "in backend/.env or the environment before running Alembic."
+        )
+    return raw_database_url
 
 
 def run_migrations_offline() -> None:
-    """Run migrations in 'offline' mode.
-
-    This configures the context with just a URL
-    and not an Engine, though an Engine is acceptable
-    here as well.  By skipping the Engine creation
-    we don't even need a DBAPI to be available.
-
-    Calls to context.execute() here emit the given string to the
-    script output.
-
-    """
-    url = config.get_main_option("sqlalchemy.url")
+    """Run migrations in 'offline' mode."""
+    url = normalize_psycopg_url(_resolve_migration_url())
     context.configure(
         url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        compare_type=True,
+        compare_server_default=True,
     )
 
     with context.begin_transaction():
@@ -61,21 +52,16 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    """Run migrations in 'online' mode.
-
-    In this scenario we need to create an Engine
-    and associate a connection with the context.
-
-    """
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
+    """Run migrations in 'online' mode using psycopg v3 with prepare_threshold=None."""
+    raw_url = _resolve_migration_url()
+    connectable = create_psycopg_engine(raw_url, use_null_pool=True)
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            compare_type=True,
+            compare_server_default=True,
         )
 
         with context.begin_transaction():

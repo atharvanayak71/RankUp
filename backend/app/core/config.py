@@ -26,8 +26,16 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_MINUTES: int = Field(default=15, ge=1)
     REFRESH_TOKEN_DAYS: int = Field(default=14, ge=1)
 
-    # Database (optional in local/test Phase 1 so /health/db safe 503 can be tested; required in production)
-    DATABASE_URL: SecretStr | None = Field(default=None, description="PostgreSQL connection string.")
+    # Database URLs (never printed/logged; optional in non-prod Phase 1/2A startup)
+    DATABASE_URL: SecretStr | None = Field(default=None, description="Primary PostgreSQL connection string.")
+    DIRECT_DATABASE_URL: SecretStr | None = Field(
+        default=None,
+        description="Optional direct/session PostgreSQL URL for Alembic migrations.",
+    )
+    TEST_DATABASE_URL: SecretStr | None = Field(
+        default=None,
+        description="Isolated PostgreSQL connection string for DB tests only.",
+    )
 
     # CORS
     FRONTEND_ORIGIN: str = Field(
@@ -35,7 +43,7 @@ class Settings(BaseSettings):
         description="Allowed frontend origin for CORS.",
     )
 
-    # External integrations (deferred / optional in Phase 1)
+    # External integrations (deferred / optional)
     JUDGE0_URL: str | None = None
     JUDGE0_AUTH_TOKEN: SecretStr | None = None
     EMAIL_API_KEY: SecretStr | None = None
@@ -67,6 +75,20 @@ class Settings(BaseSettings):
         if self.DATABASE_URL is None:
             return None
         raw = self.DATABASE_URL.get_secret_value().strip()
+        return raw or None
+
+    def get_direct_or_database_url(self) -> str | None:
+        """Prefer DIRECT_DATABASE_URL for migrations, falling back to DATABASE_URL."""
+        if self.DIRECT_DATABASE_URL is not None:
+            raw_direct = self.DIRECT_DATABASE_URL.get_secret_value().strip()
+            if raw_direct:
+                return raw_direct
+        return self.get_database_url()
+
+    def get_test_database_url(self) -> str | None:
+        if self.TEST_DATABASE_URL is None:
+            return None
+        raw = self.TEST_DATABASE_URL.get_secret_value().strip()
         return raw or None
 
 
