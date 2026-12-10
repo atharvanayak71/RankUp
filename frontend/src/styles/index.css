@@ -1,0 +1,15 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@layer base {
+  html,
+  body {
+    background-color: var(--ru-bg-canvas);
+    color: var(--ru-text-primary);
+    font-family: var(--ru-font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    margin: 0;
+    min-height: 100%;
+  }
+}

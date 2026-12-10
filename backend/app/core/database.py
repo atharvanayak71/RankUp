@@ -1,0 +1,106 @@
+from collections.abc import Generator
+
+from fastapi import status
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.core.logging import get_logger
+
+logger = get_logger("rankup.database")
+
+_engine: Engine | None = None
+_session_factory: sessionmaker[Session] | None = None
+
+
+def normalize_psycopg_url(raw_url: str) -> str:
+    """
+    Ensure PostgreSQL URLs use the SQLAlchemy psycopg v3 driver prefix:
+    postgresql+psycopg://user:password@host:port/dbname?sslmode=require
+    """
+    if raw_url.startswith("postgres://"):
+        return "postgresql+psycopg://" + raw_url[len("postgres://") :]
+    if raw_url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + raw_url[len("postgresql://") :]
+    return raw_url
+
+
+def reset_db_engine() -> None:
+    """Dispose cached engine/sessionmaker (useful in tests when env changes)."""
+    global _engine, _session_factory
+    if _engine is not None:
+        _engine.dispose()
+    _engine = None
+    _session_factory = None
+
+
+def get_engine() -> Engine | None:
+    """Lazily initialize and return the SQLAlchemy Engine configured for Supabase."""
+    global _engine, _session_factory
+    if _engine is not None:
+        return _engine
+
+    settings = get_settings()
+    raw_url = settings.get_database_url()
+    if not raw_url:
+        return None
+
+    db_url = normalize_psycopg_url(raw_url)
+    _engine = create_engine(
+        db_url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        pool_recycle=300,
+        connect_args={"connect_timeout": 5},
+    )
+    _session_factory = sessionmaker(
+        bind=_engine,
+        autocommit=False,
+        autoflush=False,
+        class_=Session,
+    )
+    return _engine
+
+
+def get_db() -> Generator[Session, None, None]:
+    """FastAPI dependency yielding a SQLAlchemy Session."""
+    engine = get_engine()
+    if engine is None or _session_factory is None:
+        raise AppError(
+            code="DATABASE_UNAVAILABLE",
+            message="Database is not configured or unavailable.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    db = _session_factory()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def check_db_health() -> None:
+    """Execute SELECT 1 against PostgreSQL; raise safe AppError(503) on any failure."""
+    engine = get_engine()
+    if engine is None:
+        raise AppError(
+            code="DATABASE_UNAVAILABLE",
+            message="Database is unavailable.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.warning(
+            "Database health probe failed",
+            extra={"context": {"error_type": type(exc).__name__}},
+        )
+        raise AppError(
+            code="DATABASE_UNAVAILABLE",
+            message="Database is unavailable.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        ) from exc
