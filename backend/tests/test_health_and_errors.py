@@ -112,7 +112,11 @@ def test_config_fails_fast_when_jwt_secret_missing(
 
 def test_config_rejects_wildcard_cors() -> None:
     with pytest.raises(ValueError):
-        Settings(_env_file=None, JWT_SECRET="valid-secret", FRONTEND_ORIGIN="*")
+        Settings(
+            _env_file=None,
+            JWT_SECRET="valid-secret-at-least-32-characters-long",
+            FRONTEND_ORIGIN="*",
+        )
 
 
 def test_logging_redacts_secrets_and_dsns() -> None:

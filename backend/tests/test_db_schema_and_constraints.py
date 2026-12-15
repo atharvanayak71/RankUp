@@ -13,7 +13,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -38,43 +38,62 @@ from scripts.seed import seed_all
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
-def _get_isolated_test_db_url() -> str:
+class MaskedDatabaseUrl:
+    """Wrapper around a database URL whose str/repr never reveals credentials."""
+
+    __slots__ = ("_url",)
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+
+    def get_secret_value(self) -> str:
+        return self._url
+
+    def __repr__(self) -> str:
+        return "MaskedDatabaseUrl(***)"
+
+    def __str__(self) -> str:
+        return "***"
+
+
+def _get_isolated_test_db_url() -> MaskedDatabaseUrl:
     get_settings.cache_clear()
     settings = get_settings()
-    test_url = settings.get_test_database_url()
-    if not test_url:
+    if settings.TEST_DATABASE_URL is None or not settings.get_test_database_url():
         pytest.skip("TEST_DATABASE_URL is not configured; skipping real DB tests.")
 
-    normalized_test = normalize_psycopg_url(test_url)
+    masked_test = MaskedDatabaseUrl(settings.get_test_database_url() or "")
     for forbidden_name, forbidden_url in (
         ("DATABASE_URL", settings.get_database_url()),
         ("DIRECT_DATABASE_URL", settings.get_direct_or_database_url()),
     ):
-        if forbidden_url and normalize_psycopg_url(forbidden_url) == normalized_test:
+        if forbidden_url and normalize_psycopg_url(forbidden_url) == normalize_psycopg_url(
+            masked_test.get_secret_value()
+        ):
             raise RuntimeError(
                 f"SAFETY ABORT: TEST_DATABASE_URL is identical to {forbidden_name}. "
                 "DB tests must use a separate isolated database."
             )
-    return test_url
+    return masked_test
 
 
-def _alembic_config(db_url: str) -> Config:
+def _alembic_config(db_url: MaskedDatabaseUrl) -> Config:
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
-    cfg.set_main_option("sqlalchemy.url", normalize_psycopg_url(db_url))
+    cfg.set_main_option("sqlalchemy.url", normalize_psycopg_url(db_url.get_secret_value()))
     return cfg
 
 
 @pytest.fixture(scope="module")
-def test_db_url() -> str:
+def test_db_url() -> MaskedDatabaseUrl:
     return _get_isolated_test_db_url()
 
 
 @pytest.fixture(scope="module")
-def db_engine(test_db_url: str) -> Generator[Engine, None, None]:
+def db_engine(test_db_url: MaskedDatabaseUrl) -> Generator[Engine, None, None]:
     cfg = _alembic_config(test_db_url)
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
-    engine = create_psycopg_engine(test_db_url, use_null_pool=True)
+    engine = create_psycopg_engine(test_db_url.get_secret_value(), use_null_pool=True)
     try:
         yield engine
     finally:
@@ -95,7 +114,9 @@ def test_db_tests_refuse_identical_database_url(monkeypatch: pytest.MonkeyPatch)
         _get_isolated_test_db_url()
 
 
-def test_migration_upgrade_downgrade_upgrade_and_alembic_check(test_db_url: str) -> None:
+def test_migration_upgrade_downgrade_upgrade_and_alembic_check(
+    test_db_url: MaskedDatabaseUrl,
+) -> None:
     cfg = _alembic_config(test_db_url)
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "base")
@@ -159,7 +180,20 @@ def test_username_and_email_case_insensitive_uniqueness_and_check(db_session: Se
             )
             db_session.flush()
 
-    for bad_username in ("ab", "bad-name!", "a" * 33):
+    # Over-length username (>32 chars) triggers varchar(32) DataError before CHECK
+    with pytest.raises(DataError):
+        with db_session.begin_nested():
+            db_session.add(
+                User(
+                    username="a" * 33,
+                    email=f"{uuid4().hex}@example.com",
+                    password_hash="argon2-placeholder-hash",
+                )
+            )
+            db_session.flush()
+
+    # CHECK (^[A-Za-z0-9_]{3,32}$) rejects <3 chars, spaces, and symbols
+    for bad_username in ("ab", "bad name", "bad-name!"):
         with pytest.raises(IntegrityError):
             with db_session.begin_nested():
                 db_session.add(
@@ -350,4 +384,4 @@ def test_seed_is_idempotent(db_engine: Engine) -> None:
     assert first_counts["topics"] == 21
     assert first_counts["languages"] == 3
     assert first_counts["placement_tracks"] == 4
-    assert first_counts["aptitude_categories"] == 24
+    assert first_counts["aptitude_categories"] == 26

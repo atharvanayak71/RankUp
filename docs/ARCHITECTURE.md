@@ -10,7 +10,7 @@ This document explains how **RankUp** is structured in plain, practical terms so
 flowchart LR
     User["Student / Admin Browser"] -->|"HTTPS (React SPA)"| Vercel["Vercel Hosting (Frontend)"]
     User -->|"REST API /api/v1 (JSON + HttpOnly Cookie)"| Render["Render Web Service (FastAPI Monolith)"]
-    Render -->|"SQLAlchemy + SSL (TCP)"| Supabase["Supabase (PostgreSQL DB)"]
+    Render -->|"SQLAlchemy + SSL (TCP)"| Neon["Neon (PostgreSQL DB)"]
     Render -->|"HTTPS + Auth Token (Background Task)"| Judge0["Judge0 Server (Isolated Code Sandbox)"]
     Render -.->|"Phase 2b: Transactional Email"| Email["Email Provider (TBD)"]
 ```
@@ -23,7 +23,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **Frontend** | React + Vite (JS), React Router, Tailwind CSS, Monaco Editor, Recharts, Axios, Lucide React | Renders UI pages, code editor, charts, and polls submission status. Stores the short-lived Access JWT in React memory only and attaches it via Axios interceptors. |
 | **Backend** | Python, FastAPI, SQLAlchemy, Pydantic, Alembic | Single **modular monolith** exposing `/api/v1`. Handles authentication, RBAC, problem CRUD, contest timing, scoring, rating math, aptitude tests, and background judging orchestration. |
-| **Database** | PostgreSQL on Supabase | Persistent relational store for users, problems, test cases, submissions, contest state, ratings, points, streaks, and aptitude data. |
+| **Database** | PostgreSQL on Neon | Persistent relational store for users, problems, test cases, submissions, contest state, ratings, points, streaks, and aptitude data. |
 | **Code Sandbox** | Judge0 (separate server) | Compiles and executes untrusted user code inside isolated containers with strict CPU, wall-time, memory, and network limits. Never runs inside FastAPI. |
 
 ---
@@ -88,7 +88,7 @@ RankUp is a **modular monolith**—one codebase and one process, organized clean
 sequenceDiagram
     participant FE as Frontend (React)
     participant API as Backend (FastAPI)
-    participant DB as PostgreSQL (Supabase)
+    participant DB as PostgreSQL (Neon)
     participant BG as Background Task
     participant J0 as Judge0 Server
 
@@ -129,7 +129,7 @@ sequenceDiagram
 | Platform | Role | Known Constraints | Verification Status |
 | :--- | :--- | :--- | :--- |
 | **Render (Free Web Service)** | Backend (FastAPI) | Spins down after **15 minutes of inactivity**, causing a cold-start delay (often 30–60s) on the first request after idle. Has an **ephemeral filesystem** (local files do not persist across deploys/restarts). | Verified behavior; exact monthly free instance hours and bandwidth limits: **TO VERIFY**. |
-| **Render (Free Postgres)** | *Not used* | Render's free PostgreSQL tier expires after a trial period, which is why we use Supabase instead. | Exact current Render Postgres expiration window (historically 90 days / 30 days): **TO VERIFY**. |
-| **Supabase (Free Tier)** | PostgreSQL Database | Provides managed PostgreSQL without Render's short expiration, enabling persistent storage for Phase 0–12. | **Verified via Supabase docs**: Direct connection (port `5432`) resolves to **IPv6 (`AAAA`)** by default unless the paid IPv4 add-on is enabled (fails on IPv4-only networks such as Render free tier / IPv4-only local ISPs). Supavisor **Session Pooler** (port `5432`) and **Transaction Pooler** (port `6543`) are IPv4-compatible; Transaction Mode shares backend connections per transaction so `psycopg` v3 is configured with `prepare_threshold=None` to disable incompatible server-side prepared statements. Alembic supports optional `DIRECT_DATABASE_URL` (direct/session connection for DDL migrations) falling back to `DATABASE_URL`. **TO VERIFY**: exact free-tier storage quota (e.g., 500 MB), exact `max_connections` / concurrent pooler client limits, and inactivity pausing policy (e.g., 7 days idle) on our active Supabase project. |
+| **Render (Free Postgres)** | *Not used* | Render's free PostgreSQL tier expires after a trial period, which is why we use Neon instead. | Exact current Render Postgres expiration window (historically 90 days / 30 days): **TO VERIFY**. |
+| **Neon (Free Plan — Singapore)** | PostgreSQL Database | Provides managed serverless PostgreSQL across separate dev/test projects on the free plan. Uses **pooled** connections (hostname contains `-pooler`, PgBouncer transaction mode) for `DATABASE_URL` (app runtime) and **direct (non-pooled)** connections for `DIRECT_DATABASE_URL` (Alembic migrations & seeding) and `TEST_DATABASE_URL` (DB tests). | **Verified via Neon docs**: Free plan provides **1 GB storage per project**, up to **100 projects** per account, **100 CU-hours** compute and **5 GB** public egress per project/month, and **scale-to-zero after 5 minutes idle** (fixed on free plan; triggers a brief cold start of a few hundred milliseconds on next connection). `core/database.py` sets `connect_timeout=10`, `pool_pre_ping=True`, and `pool_recycle=300` to tolerate cold-start wake-ups and discard stale idle connections. Neon's PgBouncer (`1.22.0+`) supports protocol-level prepared statements (up to 1,000 per connection) while SQL-level `PREPARE`/`EXECUTE` are unsupported in transaction mode; `core/database.py` sets `prepare_threshold=None` defensively so `psycopg` v3 never risks prepared-statement cache mismatches across pooled connections. **TO VERIFY**: observed Singapore-region cold-start p95 latency from Render free tier under real traffic. |
 | **Vercel (Hobby / Free Tier)** | Frontend (React SPA) | Serves static Vite builds globally with automatic preview deployments from GitHub PRs. | Exact monthly bandwidth, build minutes, and commercial-use restrictions: **TO VERIFY**. |
 | **Judge0** | Code Execution | Must run separately from Render's FastAPI process. | Free-tier public RapidAPI daily/minute request quotas or self-hosted VPS RAM/CPU requirements: **TO VERIFY** (tracked in `OPEN-004`). |

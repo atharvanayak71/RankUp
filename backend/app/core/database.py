@@ -30,12 +30,12 @@ def normalize_psycopg_url(raw_url: str) -> str:
 
 def create_psycopg_engine(raw_url: str, *, use_null_pool: bool = False) -> Engine:
     """
-    Build a SQLAlchemy Engine for Supabase PostgreSQL using psycopg v3.
-    Sets prepare_threshold=None so Supavisor transaction pooling (port 6543)
-    does not conflict with server-side prepared statements.
+    Build a SQLAlchemy Engine for Neon PostgreSQL using psycopg v3.
+    Sets prepare_threshold=None defensively for PgBouncer transaction pooling
+    (-pooler endpoint) and connect_timeout=10 to tolerate Neon scale-to-zero cold starts.
     """
     db_url = normalize_psycopg_url(raw_url)
-    connect_args = {"connect_timeout": 5, "prepare_threshold": None}
+    connect_args = {"connect_timeout": 10, "prepare_threshold": None}
     if use_null_pool:
         return create_engine(
             db_url,
@@ -63,7 +63,7 @@ def reset_db_engine() -> None:
 
 
 def get_engine() -> Engine | None:
-    """Lazily initialize and return the SQLAlchemy Engine configured for Supabase."""
+    """Lazily initialize and return the SQLAlchemy Engine configured for Neon."""
     global _engine, _session_factory
     if _engine is not None:
         return _engine

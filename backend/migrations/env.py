@@ -53,8 +53,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode using psycopg v3 with prepare_threshold=None."""
-    raw_url = _resolve_migration_url()
-    connectable = create_psycopg_engine(raw_url, use_null_pool=True)
+    connectable = create_psycopg_engine(_resolve_migration_url(), use_null_pool=True)
 
     with connectable.connect() as connection:
         context.configure(

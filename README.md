@@ -10,10 +10,10 @@ RankUp is a public competitive programming, timed contest, aptitude, and placeme
 
 - **Frontend:** React + Vite (JavaScript), React Router, Tailwind CSS, Monaco Editor, Recharts, Axios, Lucide React
 - **Backend:** Python, FastAPI, SQLAlchemy 2.x, Pydantic v2, Alembic (modular monolith)
-- **Database:** PostgreSQL (Supabase) via `psycopg` v3
+- **Database:** PostgreSQL (Neon) via `psycopg` v3
 - **Authentication:** Argon2 (`argon2-cffi`) password hashing, short-lived in-memory JWT (`PyJWT`) access tokens, `HttpOnly` rotated refresh token cookies
 - **Code Execution:** Judge0 (isolated external execution server)
-- **Hosting Targets (Free Tier):** Vercel (frontend), Render (backend), Supabase (PostgreSQL)
+- **Hosting Targets (Free Tier):** Vercel (frontend), Render (backend), Neon (PostgreSQL)
 
 ---
 
@@ -80,7 +80,7 @@ RankUp/
 ### Prerequisites
 - **Python** 3.11+ (tested on 3.13.7)
 - **Node.js** 20+ and **npm** (tested on Node 24.14.1 / npm 11.11.0)
-- **PostgreSQL** connection string (e.g., Supabase) for `/api/v1/health/db` and Alembic
+- **PostgreSQL** connection strings (Neon free tier) for `/api/v1/health/db`, Alembic, and DB tests
 
 ### 1. Run Backend (`backend/`)
 1. Create and activate a virtual environment inside `backend/`:
@@ -95,10 +95,13 @@ RankUp/
    ```
 3. Copy the root `.env.example` to `backend/.env` and fill in your local values:
    - `JWT_SECRET` (**required**, e.g. a random 32+ char secret)
-   - `DATABASE_URL` (expected format: `postgresql+psycopg://<user>:<password>@<host>:<port>/<dbname>?sslmode=require`; standard `postgres://` or `postgresql://` URLs are normalized automatically)
+   - `DATABASE_URL` — Neon **pooled** connection string (hostname contains `-pooler`) used by the FastAPI application at runtime (expected format: `postgresql+psycopg://<user>:<password>@<ep-xxx-pooler.region.aws.neon.tech>/<dbname>?sslmode=require`; standard `postgres://` or `postgresql://` URLs are normalized automatically).
+   - `DIRECT_DATABASE_URL` — Neon **direct (non-pooled)** connection string (hostname without `-pooler`) used by Alembic migrations and the seed script (falls back to `DATABASE_URL` if unset).
+   - `TEST_DATABASE_URL` — Separate isolated Neon **direct (non-pooled)** connection string for pytest DB tests (`test_db_schema_and_constraints.py` refuses to run if identical to `DATABASE_URL` or `DIRECT_DATABASE_URL`).
    - `FRONTEND_ORIGIN` (e.g. `http://localhost:5173`)
    - `ACCESS_TOKEN_MINUTES=15`, `REFRESH_TOKEN_DAYS=14`
    - Leave `JUDGE0_URL`, `JUDGE0_AUTH_TOKEN`, `EMAIL_API_KEY` blank until later phases.
+   > **Neon Cold Starts & Connection Options:** Neon's free plan scales compute to zero after ~5 minutes idle, so the first connection after idle incurs a brief cold-start wake-up. `backend/app/core/database.py` sets `connect_timeout=10`, `pool_pre_ping=True`, `pool_recycle=300`, and `prepare_threshold=None` (for PgBouncer transaction-pooler compatibility).
 4. Start the FastAPI server:
    ```powershell
    uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
@@ -130,6 +133,9 @@ RankUp/
   npm run lint
   npm run build
   ```
+
+### 4. Troubleshooting
+- **Windows DNS (`getaddrinfo failed` for Neon host):** If Windows reports `getaddrinfo failed` when resolving your Neon endpoint hostname, change your Windows network adapter DNS servers (both IPv4 and IPv6) to a public DNS provider (e.g., Cloudflare `1.1.1.1` / `2606:4700:4700::1111` or Google `8.8.8.8` / `2001:4860:4860::8888`).
 
 ---
 

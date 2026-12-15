@@ -1,6 +1,6 @@
 # Database Schema Specification
 
-PostgreSQL (hosted on **Supabase**). All primary keys (where single-column) are `uuid` (`gen_random_uuid()`), and all timestamps are `timestamptz` stored in **UTC**.
+PostgreSQL (hosted on **Neon**). All primary keys (where single-column) are `uuid` (`gen_random_uuid()`), and all timestamps are `timestamptz` stored in **UTC**.
 
 ---
 
@@ -989,6 +989,6 @@ PostgreSQL does **not** automatically index foreign keys. Every FK column below 
    - `aptitude_attempts` enforces `(mode = 'timed' AND deadline_at IS NOT NULL) OR (mode = 'untimed' AND deadline_at IS NULL)`.
    - `contests` enforces `type <> 'scheduled' OR (start_time IS NOT NULL AND end_time IS NOT NULL)`.
    - Added `UNIQUE(problem_id, position)` on `test_cases`, `UNIQUE(contest_id, position)` on `contest_problems`, `UNIQUE(track_id, position)` on `track_sections`, `UNIQUE(question_id, label)` on `aptitude_options`, `UNIQUE(judge0_language_id)` and `UNIQUE(slug)` on `languages`, `UNIQUE(slug)` on `aptitude_categories` and `placement_tracks`, and `CHECK` constraints for all enum-like columns and positive limits.
-6. **Row Level Security (RLS) on All Application Tables**: Every application table (all 32 tables) has `ENABLE ROW LEVEL SECURITY` enabled with **no policies** (and **without** `FORCE`). Because Supabase can expose `public`-schema tables through its PostgREST Data API (`anon`/`authenticated` roles), enabling RLS with zero policies denies all external Data API access by default, while the FastAPI backend connects with a privileged database role (`BYPASSRLS`) that is unaffected.
+6. **Row Level Security (RLS) on All Application Tables**: Every application table (all 32 tables) has `ENABLE ROW LEVEL SECURITY` enabled with **no policies** (and **without** `FORCE`). Retained on Neon as **defense in depth**: any unprivileged database role is denied access by default, while the FastAPI backend connects with a privileged owner/`BYPASSRLS` role that is unaffected.
 7. **Recomputable Cache (`user_stats`)**: `user_stats` is explicitly treated as a denormalized read cache; an admin/maintenance reconciliation job can recompute every column from `submissions`, `point_events`, `daily_activity`, and `rating_history`.
 8. **Postponed Tables**: Per `DEC-016`, `groups` and `group_members` are omitted from the MVP schema and deferred past Phase 12.

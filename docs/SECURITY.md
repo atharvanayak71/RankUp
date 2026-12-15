@@ -57,7 +57,7 @@ Apply rate limits (returning `429 Too Many Requests` with `{"error": {"code": "R
 
 ## 8. Secrets Handling
 - [ ] Keep `.env` out of Git via `.gitignore`; commit only `.env.example` with empty placeholder keys.
-- [ ] Never hardcode `JWT_SECRET`, `DATABASE_URL`, `JUDGE0_AUTH_TOKEN`, or `EMAIL_API_KEY` in source code, tests, or documentation.
+- [ ] Never hardcode `JWT_SECRET`, `DATABASE_URL`, `DIRECT_DATABASE_URL`, `TEST_DATABASE_URL`, `JUDGE0_AUTH_TOKEN`, or `EMAIL_API_KEY` in source code, tests, or documentation, and ensure DB test fixtures mask URLs so credentials never appear in pytest tracebacks.
 - [ ] Store production secrets exclusively in Render / Vercel environment variable dashboards.
 - [ ] Rotate secrets immediately if accidental exposure is suspected.
 
@@ -85,3 +85,6 @@ Apply rate limits (returning `429 Too Many Requests` with `{"error": {"code": "R
 - [ ] Enforce all contest windows (`start_time`, `end_time`, `deadline_at`) using the server's UTC clock (`NOW()`), never client-supplied timestamps.
 - [ ] Perform the contest eligibility, registration/attempt lookup, and timing boundary check **inside the same database transaction** that inserts the `submissions` row.
 - [ ] Reject submissions outside the active contest or attempt window with `403 Forbidden` or `409 Conflict` before queuing Judge0 execution.
+
+## 14. Database Row Level Security (Defense in Depth)
+- [ ] Keep PostgreSQL Row Level Security (`ENABLE ROW LEVEL SECURITY`, without `FORCE` and with zero permissive policies) enabled on all 32 application tables as **defense in depth**: any unprivileged database role is denied table access by default, while the FastAPI backend connects with the privileged owner/Neon role (`BYPASSRLS` / table owner) unaffected. Every future migration adding an application table must also enable RLS.
