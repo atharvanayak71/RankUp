@@ -12,8 +12,9 @@ This document defines the REST API conventions and **Milestone 1** endpoint cont
 - **IDs**: UUID v4 strings unless a human-readable `slug` is specified in the path.
 
 ### Authentication Header & Cookies
-- **Access Token**: `Authorization: Bearer <access_jwt>` (15-minute expiry, kept in frontend memory only).
-- **Refresh Token**: Sent automatically by the browser as an `HttpOnly`, `Secure` cookie named `refresh_token` scoped to `/api/v1/auth` (14-day expiry).
+- **Access Token**: `Authorization: Bearer <access_jwt>` (15-minute expiry, HS256, kept in frontend memory only; claims `sub`, `iat`, `exp`, `jti`, `typ="access"`).
+- **Refresh Token**: Sent automatically by the browser as an `HttpOnly`, `Secure` (`COOKIE_SECURE`), `SameSite` (`COOKIE_SAMESITE`) cookie named `rankup_refresh` scoped to `/api/v1/auth` (14-day expiry). Never returned in a JSON response body.
+- **CSRF Defense on Cookie Endpoints**: `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout` require header `X-Requested-With: rankup` (`403 FORBIDDEN` if missing/invalid), and if `Origin` is present it must equal `FRONTEND_ORIGIN` (`403 FORBIDDEN` otherwise). Frontend must serialize concurrent `/auth/refresh` calls (no grace window on refresh reuse).
 
 ### Standard Error Shape
 All `4xx` and `5xx` responses return:
@@ -95,16 +96,16 @@ All `4xx` and `5xx` responses return:
 ### Auth
 
 #### `POST /api/v1/auth/register`
-- **Auth**: None | **Role**: Public
-- **Request**:
+- **Auth**: None | **Role**: Public (subject to `REGISTRATION_ENABLED`)
+- **Request** *(extra fields forbidden -> `422`)*:
 ```json
 {
   "username": "atharva_dev",
   "email": "atharva@example.com",
-  "password": "StrongPassword123!"
+  "password": "correct-horse-battery-staple"
 }
 ```
-- **Response (`201 Created`)** *(also sets `HttpOnly; Secure` `refresh_token` cookie)*:
+- **Response (`201 Created`)** *(logs in directly and sets `HttpOnly` `rankup_refresh` cookie)*:
 ```json
 {
   "access_token": "<jwt>",
@@ -120,23 +121,23 @@ All `4xx` and `5xx` responses return:
   }
 }
 ```
-- **Status Codes**: `201`, `409` (username or email already taken, case-insensitive), `422`, `429`, `500`
+- **Status Codes**: `201`, `403` (`REGISTRATION_DISABLED`), `409` (`CONFLICT_USERNAME` or `CONFLICT_EMAIL`, case-insensitive), `422` (`VALIDATION_ERROR`), `429` (`RATE_LIMITED` + `Retry-After`), `500`
 - **Validation Rules**:
-  - `username`: 3–32 chars, regex `^[a-zA-Z0-9_]+$`.
-  - `email`: valid email format, max 255 chars.
-  - `password`: min 8 chars, max 128 chars.
+  - `username`: 3–32 chars, regex `^[A-Za-z0-9_]{3,32}$`, reserved usernames (`admin`, `root`, `support`, `rankup`, `system`, `api`, `null`, `deleted_*`, etc.) rejected.
+  - `email`: stripped, valid email format, max 255 chars; compared case-insensitively while preserving display casing.
+  - `password`: 10–128 chars, no composition rules; rejects passwords containing `username` or `email` local part (case-insensitive) and the 200-word common-password denylist.
 
 #### `POST /api/v1/auth/login`
 - **Auth**: None | **Role**: Public
-- **Request**:
+- **Request** *(extra fields forbidden -> `422`)*:
 ```json
 {
   "identifier": "atharva@example.com",
-  "password": "StrongPassword123!"
+  "password": "correct-horse-battery-staple"
 }
 ```
 *(Note: `identifier` accepts either `email` or `username`, matched case-insensitively.)*
-- **Response (`200 OK`)** *(sets `HttpOnly; Secure` `refresh_token` cookie)*:
+- **Response (`200 OK`)** *(updates `last_login_at` and sets `HttpOnly` `rankup_refresh` cookie)*:
 ```json
 {
   "access_token": "<jwt>",
@@ -147,17 +148,18 @@ All `4xx` and `5xx` responses return:
     "username": "atharva_dev",
     "email": "atharva@example.com",
     "role": "user",
-    "is_email_verified": false
+    "is_email_verified": false,
+    "created_at": "2026-12-09T10:30:00Z"
   }
 }
 ```
-- **Status Codes**: `200`, `401` (generic `"Invalid credentials"`), `403` (`is_active == false`), `422`, `429`, `500`
-- **Validation Rules**: `identifier` non-empty string; `password` non-empty string.
+- **Status Codes**: `200`, `401` (`INVALID_CREDENTIALS` — unified generic response for unknown user, wrong password, inactive, and deleted accounts), `422`, `429` (`RATE_LIMITED` + `Retry-After`), `500`
+- **Validation Rules**: `identifier` non-empty string; `password` non-empty string (max 128 chars).
 
 #### `POST /api/v1/auth/refresh`
-- **Auth**: `refresh_token` `HttpOnly` cookie | **Role**: Public (cookie-authenticated)
+- **Auth**: `rankup_refresh` `HttpOnly` cookie + `X-Requested-With: rankup` header | **Role**: Public (cookie-authenticated)
 - **Request**: Empty body
-- **Response (`200 OK`)** *(rotates token and sets new `HttpOnly; Secure` `refresh_token` cookie)*:
+- **Response (`200 OK`)** *(rotates token via `SELECT ... FOR UPDATE` and sets new `HttpOnly` `rankup_refresh` cookie)*:
 ```json
 {
   "access_token": "<new_jwt>",
@@ -165,33 +167,28 @@ All `4xx` and `5xx` responses return:
   "expires_in": 900
 }
 ```
-- **Status Codes**: `200`, `401` (missing, expired, revoked, or reused token — reuse revokes entire `family_id`), `429`, `500`
-- **Validation Rules**: Cookie `refresh_token` must be present and valid.
+- **Status Codes**: `200`, `401` (`UNAUTHENTICATED` — missing, expired, unknown, or revoked/reused token; reuse revokes entire `family_id` and records `token.reuse_detected` in `audit_logs`), `403` (`FORBIDDEN` — missing/invalid `X-Requested-With` or mismatched `Origin`), `429` (`RATE_LIMITED` + `Retry-After`), `500`
+- **Validation Rules**: Cookie `rankup_refresh` must be present and valid.
 
 #### `POST /api/v1/auth/logout`
-- **Auth**: Optional/Required (`refresh_token` cookie and/or Bearer JWT) | **Role**: `user`, `admin`
+- **Auth**: Optional `rankup_refresh` cookie + `X-Requested-With: rankup` header | **Role**: Public (idempotent)
 - **Request**: Empty body
-- **Response (`204 No Content`)** *(revokes current refresh token in DB and clears `refresh_token` cookie)*
-- **Status Codes**: `204`, `401`, `500`
-- **Validation Rules**: None.
+- **Response (`204 No Content`)** *(revokes the presented token's entire `family_id` if found and clears `rankup_refresh` cookie)*
+- **Status Codes**: `204`, `403` (`FORBIDDEN` — missing/invalid `X-Requested-With` or mismatched `Origin`), `500`
+- **Validation Rules**: Idempotent (`204` even without cookie).
 
 #### `POST /api/v1/auth/change-password`
 - **Auth**: Required (Bearer JWT) | **Role**: `user`, `admin`
-- **Request**:
+- **Request** *(extra fields forbidden -> `422`)*:
 ```json
 {
-  "current_password": "OldPassword123!",
-  "new_password": "NewStrongPassword456!"
+  "current_password": "old-strong-password",
+  "new_password": "new-strong-password-2026"
 }
 ```
-- **Response (`200 OK`)** *(revokes all active `refresh_tokens` for the user and clears cookie)*:
-```json
-{
-  "message": "Password updated. Please sign in again."
-}
-```
-- **Status Codes**: `200`, `401` (invalid JWT or wrong `current_password`), `422`, `429`, `500`
-- **Validation Rules**: `new_password` 8–128 chars, must differ from `current_password`.
+- **Response (`204 No Content`)** *(revokes all active `refresh_tokens` for the user, logs `password.changed` in `audit_logs`, and clears `rankup_refresh` cookie)*
+- **Status Codes**: `204`, `401` (`UNAUTHENTICATED` or `INVALID_CREDENTIALS` for wrong `current_password`), `422` (`VALIDATION_ERROR`), `429` (`RATE_LIMITED` + `Retry-After`), `500`
+- **Validation Rules**: `new_password` 10–128 chars, passes password policy (denylist + username/email local-part check), must differ from `current_password`.
 
 ---
 
@@ -209,22 +206,11 @@ All `4xx` and `5xx` responses return:
   "role": "user",
   "avatar_url": null,
   "is_email_verified": false,
+  "timezone": "UTC",
   "created_at": "2026-12-09T10:30:00Z",
-  "last_login_at": "2026-12-09T11:00:00Z",
   "settings": {
-    "theme": "dark",
+    "theme": "system",
     "notification_preferences": {}
-  },
-  "stats": {
-    "problems_solved": 12,
-    "easy_solved": 8,
-    "medium_solved": 4,
-    "hard_solved": 0,
-    "practice_points": 180,
-    "current_streak": 3,
-    "longest_streak": 5,
-    "current_rating": 1200,
-    "last_active_date": "2026-12-09"
   }
 }
 ```
@@ -233,46 +219,64 @@ All `4xx` and `5xx` responses return:
 
 #### `PATCH /api/v1/users/me`
 - **Auth**: Required (Bearer JWT) | **Role**: `user`, `admin`
-- **Request** *(partial update)*:
+- **Request** *(partial update; extra fields forbidden -> `422`; username/email changes unsupported in v1)*:
 ```json
 {
   "avatar_url": "https://example.com/avatar.png",
-  "settings": {
-    "theme": "light",
-    "notification_preferences": {
-      "contest_reminders": true
-    }
+  "timezone": "Asia/Kolkata",
+  "theme": "dark",
+  "notification_preferences": {
+    "contest_reminders": true
   }
 }
 ```
 - **Response (`200 OK`)**: Updated `GET /api/v1/users/me` payload.
 - **Status Codes**: `200`, `401`, `422`, `500`
-- **Validation Rules**: `avatar_url` valid `http`/`https` URL (max 500 chars) or `null`; `settings.theme` in `["light", "dark", "system"]`. Role/email/stats cannot be modified here.
+- **Validation Rules**: `avatar_url` valid `https://` URL (max 500 chars) or `null`; `timezone` valid IANA timezone name; `theme` in `["light", "dark", "system"]`; `notification_preferences` JSON object with max 20 keys and strict boolean values only.
 
-#### `GET /api/v1/users/{username}`
-- **Auth**: None (Public) | **Role**: Public
-- **Request**: Path `username`
-- **Response (`200 OK`)** *(excludes `email`, `settings`, and private credentials)*:
+#### `DELETE /api/v1/users/me`
+- **Auth**: Required (Bearer JWT) | **Role**: `user`, `admin`
+- **Request** *(extra fields forbidden -> `422`)*:
 ```json
 {
+  "password": "current-strong-password"
+}
+```
+- **Response (`204 No Content`)** *(anonymizes user per S3 `deleted_<8 hex>`, revokes all refresh tokens, writes `account.deleted` audit log, preserves submissions/results, clears `rankup_refresh` cookie)*
+- **Status Codes**: `204`, `401` (`UNAUTHENTICATED` or `INVALID_CREDENTIALS`), `422`, `429` (`RATE_LIMITED` + `Retry-After`), `500`
+
+#### `GET /api/v1/users/{user_id}`
+- **Auth**: None (Public) | **Role**: Public
+- **Request**: Path `user_id` (UUID)
+- **Response (`200 OK`)** *(public profile only; excludes `email`, `role`, `settings`, and timestamps beyond `created_at`)*:
+```json
+{
+  "id": "uuid",
   "username": "atharva_dev",
   "avatar_url": null,
   "created_at": "2026-12-09T10:30:00Z",
-  "stats": {
-    "problems_solved": 12,
-    "easy_solved": 8,
-    "medium_solved": 4,
-    "hard_solved": 0,
-    "practice_points": 180,
-    "current_streak": 3,
-    "longest_streak": 5,
-    "current_rating": 1200,
-    "last_active_date": "2026-12-09"
-  }
+  "rating": 1200,
+  "problems_solved": 12,
+  "practice_points": 180,
+  "current_streak": 3
 }
 ```
-- **Status Codes**: `200`, `404`, `500`
-- **Validation Rules**: `username` matched case-insensitively (`LOWER(username)`).
+- **Status Codes**: `200`, `404` (missing, inactive, or deleted user), `422`, `500`
+
+---
+
+### Admin (RBAC Check)
+
+#### `GET /api/v1/admin/ping`
+- **Auth**: Required (Bearer JWT) | **Role**: `admin` (verified from DB `users.role`)
+- **Response (`200 OK`)**:
+```json
+{
+  "status": "ok",
+  "role": "admin"
+}
+```
+- **Status Codes**: `200`, `401` (`UNAUTHENTICATED`), `403` (`FORBIDDEN`), `500`
 
 ---
 

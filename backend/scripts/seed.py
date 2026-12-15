@@ -78,6 +78,7 @@ APTITUDE_TAXONOMY: list[dict[str, object]] = [
             {"name": "Permutation and Combination", "slug": "permutation-and-combination"},
             {"name": "Probability", "slug": "probability"},
             {"name": "Averages and Mixtures", "slug": "averages-and-mixtures"},
+            {"name": "Simple and Compound Interest", "slug": "simple-and-compound-interest"},
         ],
     },
     {
@@ -85,6 +86,7 @@ APTITUDE_TAXONOMY: list[dict[str, object]] = [
         "slug": "logical-reasoning",
         "children": [
             {"name": "Number and Letter Series", "slug": "number-and-letter-series"},
+            {"name": "Puzzles", "slug": "puzzles"},
             {"name": "Coding and Decoding", "slug": "coding-and-decoding"},
             {"name": "Blood Relations", "slug": "blood-relations"},
             {"name": "Direction Sense", "slug": "direction-sense"},

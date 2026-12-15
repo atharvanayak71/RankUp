@@ -5,31 +5,33 @@ This document defines the security controls and engineering rules for **RankUp**
 ---
 
 ## 1. Password Hashing
-- [ ] Hash all user passwords with **Argon2** (`argon2id`) using a well-maintained library (`argon2-cffi` / `pwdlib`).
-- [ ] Never store plaintext passwords, reversible encrypted passwords, or fast hashes (MD5, SHA-1, SHA-256) for passwords.
-- [ ] Never log passwords in request logs, exception traces, or audit logs.
-- [ ] Enforce minimum password strength rules on registration and password change (e.g., minimum 8 characters, maximum reasonable length like 128 bytes to prevent DoS on hashing).
+- [x] Hash all user passwords with **Argon2** (`argon2id`, `time_cost=3`, `memory_cost=65536` [64 MiB], `parallelism=1`) using `argon2-cffi`, with `check_needs_rehash` upgrades on login.
+- [x] Never store plaintext passwords, reversible encrypted passwords, or fast hashes (MD5, SHA-1, SHA-256) for passwords.
+- [x] Never log passwords or password hashes in request logs, exception traces, OpenAPI schemas, or audit logs.
+- [x] Enforce password length `10` to `128` characters, reject passwords containing the username or email local part (case-insensitive), and reject a built-in denylist of 200 common passwords (`app/services/auth/common_passwords_200.txt`).
 
 ## 2. Token Handling & Session Security
-- [ ] **Access Token (JWT)**:
-  - Signed with strong `JWT_SECRET` (at least 256 bits of entropy, stored in environment variables).
+- [x] **Access Token (JWT)**:
+  - Signed with strong `JWT_SECRET` (minimum 32 characters enforced at startup; algorithm fixed to `HS256` in code, `alg=none` rejected).
   - Short expiration: `ACCESS_TOKEN_MINUTES=15`.
-  - Include standard claims (`sub`, `role`, `exp`, `iat`, `type="access"`).
+  - Include standard claims (`sub`, `iat`, `exp`, `jti`, `typ="access"`). Role is **never** trusted from JWT claims; authorization loads the active, non-deleted `User` from PostgreSQL on every request.
   - **Frontend storage**: Held in JavaScript memory (React state/context) **only**. Never store access tokens in `localStorage`, `sessionStorage`, or non-`HttpOnly` cookies.
-- [ ] **Refresh Token**:
+  - *Accepted limitation*: Already-issued access tokens remain valid until they expire (max 15 minutes) after password change or account deletion because `users` has no `token_version` column.
+- [x] **Refresh Token**:
   - Generated using a cryptographically secure PRNG (`secrets.token_urlsafe(48)`).
   - Long expiration: `REFRESH_TOKEN_DAYS=14`.
-  - Sent exclusively via `Set-Cookie` with `HttpOnly`, `Secure`, and explicit `SameSite` policy (`Lax` if same-site domain, or `None; Secure` if frontend on Vercel and backend on Render are cross-site—verify during Phase 2/12).
+  - Sent exclusively via `Set-Cookie` (`rankup_refresh`) with `HttpOnly`, `Secure` (`COOKIE_SECURE`), `SameSite` (`COOKIE_SAMESITE`), and `Path=/api/v1/auth`. Never returned in a JSON response body.
   - **Database storage**: Store **only** the SHA-256 hex digest in `refresh_tokens.token_hash`. Never store the raw refresh token in PostgreSQL.
-  - **Rotation**: Every `/api/v1/auth/refresh` call revokes the presented token (`revoked_at`, `replaced_by_id`) and issues a new token in the same `family_id`.
-  - **Reuse Detection**: If an already-revoked refresh token is presented, immediately revoke **all** tokens sharing that `family_id` and return `401 Unauthorized`.
-  - **Revocation on Events**: Logout revokes the current refresh token; password change revokes **all** active refresh tokens for that `user_id`.
+  - **Rotation**: Every `/api/v1/auth/refresh` call locks the row (`SELECT ... FOR UPDATE`), revokes the presented token (`revoked_at`, `replaced_by_id`), and issues a new token in the same `family_id` in one transaction (strict, no grace window—frontend must serialize refreshes).
+  - **Reuse Detection**: If an already-revoked refresh token is presented, immediately revoke **all** tokens sharing that `family_id`, write an `audit_logs` entry (`token.reuse_detected`), and return `401`.
+  - **Revocation on Events**: Logout revokes the current token's family; password change and account deletion revoke **all** active refresh tokens for that `user_id`.
+  - **CSRF Defense**: Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`) require `X-Requested-With: rankup` and reject mismatched `Origin` headers (`403 Forbidden`).
 
 ## 3. Role-Based Access Control (RBAC)
-- [ ] Supported roles: `user`, `admin` (stored in `users.role`).
-- [ ] Enforce authentication and roles exclusively in FastAPI backend dependencies (e.g., `get_current_user`, `require_admin`), never on the frontend alone.
-- [ ] New registrations always default to `role = "user"`; ignore any `role` field supplied in public signup payloads.
-- [ ] Return `401 Unauthorized` when missing/invalid credentials, and `403 Forbidden` when authenticated as `user` on an `admin` route.
+- [x] Supported roles: `user`, `admin` (stored in `users.role`).
+- [x] Enforce authentication and roles exclusively in FastAPI backend dependencies (`get_current_user`, `require_admin`), reading `users.role` from PostgreSQL on every request.
+- [x] New registrations always default to `role = "user"` and forbid extra request fields (`extra="forbid"`).
+- [x] Return `401` (`UNAUTHENTICATED`) when missing/invalid credentials, and `403` (`FORBIDDEN`) when authenticated as `user` on an `admin` route.
 
 ## 4. Hidden Test Case & Answer Protection
 - [ ] Maintain **separate Pydantic response schemas** for public problem views (`ProblemPublicResponse`) and admin problem views (`ProblemAdminResponse`).
@@ -43,17 +45,17 @@ This document defines the security controls and engineering rules for **RankUp**
 - [ ] Ownership checks (`resource.user_id == current_user.id`) must be enforced in the service/repository layer for submissions, bookmarks, settings, and aptitude attempts.
 
 ## 6. Rate Limiting Plan
-Apply rate limits (returning `429 Too Many Requests` with `{"error": {"code": "RATE_LIMITED", ...}}`) on sensitive and compute-heavy endpoints:
-- [ ] `POST /api/v1/auth/login`: strict per-IP and per-identifier limit (e.g., 5–10 attempts/minute) to mitigate credential stuffing and brute force.
-- [ ] `POST /api/v1/auth/register`: per-IP limit (e.g., 3–5 registrations/hour) to prevent spam accounts.
+Apply rate limits (returning `429 Too Many Requests` with `Retry-After` and `{"error": {"code": "RATE_LIMITED", ...}}`) on sensitive and compute-heavy endpoints:
+- [x] `POST /api/v1/auth/login`: `10 / 15 min` per IP and `5 / 15 min` per normalized identifier (configurable; socket IP unless `TRUST_PROXY_HEADERS=true`).
+- [x] `POST /api/v1/auth/register`: `5 / hour` per IP (configurable).
 - [ ] `POST /api/v1/submissions/run`: per-user and per-IP limit (e.g., 10 requests/minute) to protect Judge0 quota.
 - [ ] `POST /api/v1/submissions`: per-user limit (e.g., 5 submissions/minute) to prevent Judge0 queue flooding.
-- [ ] `POST /api/v1/auth/refresh`: reasonable per-IP/session limit to prevent refresh abuse.
+- [x] `POST /api/v1/auth/refresh`: `60 / hour` per IP (configurable); `POST /api/v1/auth/change-password` and `DELETE /api/v1/users/me`: `5 / hour` per user.
 
 ## 7. CORS Policy
-- [ ] Configure FastAPI `CORSMiddleware` using `FRONTEND_ORIGIN` from environment variables (never `*` when `allow_credentials=True`).
-- [ ] Explicitly allow only required HTTP methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) and headers (`Authorization`, `Content-Type`).
-- [ ] Enable `allow_credentials=True` so the browser can transmit the `HttpOnly` refresh cookie to `/api/v1/auth/refresh` and `/api/v1/auth/logout`.
+- [x] Configure FastAPI `CORSMiddleware` using `FRONTEND_ORIGIN` from environment variables (never `*` when `allow_credentials=True`).
+- [x] Explicitly allow only required HTTP methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) and headers (`Authorization`, `Content-Type`, `X-Requested-With`, `Origin`).
+- [x] Enable `allow_credentials=True` so the browser can transmit the `HttpOnly` refresh cookie to `/api/v1/auth/refresh` and `/api/v1/auth/logout`.
 
 ## 8. Secrets Handling
 - [ ] Keep `.env` out of Git via `.gitignore`; commit only `.env.example` with empty placeholder keys.
@@ -77,9 +79,9 @@ Apply rate limits (returning `429 Too Many Requests` with `{"error": {"code": "R
 - [ ] Log security-relevant events (`login_failed`, `token_reuse_detected`, `admin_action`, `role_change`) to application logs and/or `audit_logs` with `actor_user_id`, `action`, and safe metadata.
 
 ## 12. Safe Error Messages
-- [ ] Return uniform JSON errors: `{"error": {"code": "...", "message": "...", "details": ...}}`.
-- [ ] Never expose Python tracebacks, SQL query text, database constraint names, or internal file paths in HTTP `500` responses.
-- [ ] Authentication failures (`login`) must return a generic `"Invalid credentials"` message without revealing whether an account email/username exists.
+- [x] Return uniform JSON errors: `{"error": {"code": "...", "message": "...", "details": ...}}`.
+- [x] Never expose Python tracebacks, SQL query text, database constraint names, or internal file paths in HTTP `500` responses.
+- [x] Authentication failures (`login`) return a generic `401 INVALID_CREDENTIALS` (`"Invalid credentials."`) with Argon2id dummy hashing on unknown, inactive, and deleted accounts so response body and timing do not leak account existence.
 
 ## 13. Contest Timing Rules
 - [ ] Enforce all contest windows (`start_time`, `end_time`, `deadline_at`) using the server's UTC clock (`NOW()`), never client-supplied timestamps.

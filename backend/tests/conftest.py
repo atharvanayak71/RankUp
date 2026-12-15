@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from app.core.config import get_settings
 from app.core.database import reset_db_engine
 from app.core.logging import sanitize_message
+from app.core.rate_limit import reset_rate_limiter
 from app.main import create_app
 
 _CONNINFO_PASSWORD_RE = re.compile(r"(password\s*=\s*)([^\s'\",}]+)")
@@ -102,14 +103,19 @@ class SyncASGITestClient:
 
     def __init__(self, app: FastAPI) -> None:
         self.app = app
+        self.cookies = httpx.Cookies()
 
     def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         async def _send() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.app, raise_app_exceptions=False)
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://testserver"
+                transport=transport,
+                base_url="http://testserver",
+                cookies=self.cookies,
             ) as async_client:
-                return await async_client.request(method, url, **kwargs)
+                resp = await async_client.request(method, url, **kwargs)
+                self.cookies = async_client.cookies
+                return resp
 
         return asyncio.run(_send())
 
@@ -119,10 +125,17 @@ class SyncASGITestClient:
     def post(self, url: str, **kwargs: Any) -> httpx.Response:
         return self.request("POST", url, **kwargs)
 
+    def patch(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self.request("PATCH", url, **kwargs)
+
+    def delete(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self.request("DELETE", url, **kwargs)
+
 
 @pytest.fixture()
 def client() -> SyncASGITestClient:
     get_settings.cache_clear()
     reset_db_engine()
+    reset_rate_limiter()
     app = create_app()
     return SyncASGITestClient(app)

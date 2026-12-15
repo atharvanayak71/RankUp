@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 2B — Authentication & User Accounts (Backend)** (2026-12-15):
+  - Fixed aptitude seed taxonomy in `backend/scripts/seed.py` by adding missing `Simple and Compound Interest` and `Puzzles` subtopics (26 total categories: 3 parents + 23 subtopics).
+  - Extended `core/config.py` with `COOKIE_SECURE`, `COOKIE_SAMESITE`, `REGISTRATION_ENABLED`, `TRUST_PROXY_HEADERS`, configurable rate-limit settings, and 32-char minimum `JWT_SECRET` enforcement.
+  - Added sliding-window in-memory rate limiter (`core/rate_limit.py`) with `Retry-After` headers and `TRUST_PROXY_HEADERS` IP handling.
+  - Implemented Argon2id hashing (`m=65536, t=3, p=1`) with `check_needs_rehash` upgrades, dummy verification on unknown/inactive/deleted logins, 10–128 char password policy, username/email local-part check, and built-in 200-password denylist (`services/auth/common_passwords_200.txt`).
+  - Implemented fixed-`HS256` JWT access tokens, SHA-256 hashed `rankup_refresh` `HttpOnly` cookies, single-transaction `SELECT ... FOR UPDATE` refresh rotation with family-wide reuse revocation (`token.reuse_detected` audit logs), and `X-Requested-With: rankup` + `Origin` CSRF checks.
+  - Implemented `/api/v1/auth/*` (`register`, `login`, `refresh`, `logout`, `change-password`), `/api/v1/users/*` (`GET/PATCH/DELETE /me`, `GET /{user_id}`), `/api/v1/admin/ping`, and `scripts/make_admin.py`.
+  - Added real-DB tests in `backend/tests/test_auth_and_users.py` covering concurrency, token abuse, CSRF, RBAC, rate limits, anonymization, and OpenAPI secret safety; updated `API_CONTRACTS.md`, `DECISION_LOG.md`, `SECURITY.md`, `.env.example`, and `README.md`.
 - **Phase 2A — Database Models, Migration, Seed & DB Tests** (2026-12-10):
   - Updated `docs/DATABASE_SCHEMA.md`, `docs/DECISION_LOG.md`, `docs/ARCHITECTURE.md`, and `docs/API_CONTRACTS.md` with schema amendments S1–S10, Supabase pooler/IPv6 notes, and `/api/v1/health` update.
   - Added root `.gitattributes` (`* text=auto`) and updated `.env.example` with optional `DIRECT_DATABASE_URL` and `TEST_DATABASE_URL`.

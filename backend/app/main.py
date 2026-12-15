@@ -26,7 +26,7 @@ def create_app() -> FastAPI:
         allow_origins=[settings.FRONTEND_ORIGIN],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Requested-With", "Origin"],
     )
 
     register_exception_handlers(app)

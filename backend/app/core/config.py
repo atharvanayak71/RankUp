@@ -21,10 +21,36 @@ class Settings(BaseSettings):
 
     ENVIRONMENT: Literal["development", "staging", "test", "production"] = "development"
 
-    # Required core secret (no default)
-    JWT_SECRET: SecretStr = Field(..., description="Signing secret for access JWTs.")
+    # Required core secret (no default; HS256 fixed in code)
+    JWT_SECRET: SecretStr = Field(..., description="Signing secret for access JWTs (min 32 chars).")
     ACCESS_TOKEN_MINUTES: int = Field(default=15, ge=1)
     REFRESH_TOKEN_DAYS: int = Field(default=14, ge=1)
+
+    # Cookie & security settings
+    COOKIE_SECURE: bool = Field(
+        default=True,
+        description="Set Secure flag on refresh cookie (false for local HTTP dev, true in prod).",
+    )
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = Field(
+        default="lax",
+        description="SameSite policy for refresh cookie (lax|strict|none).",
+    )
+    REGISTRATION_ENABLED: bool = Field(
+        default=True,
+        description="Kill switch for public user registration.",
+    )
+    TRUST_PROXY_HEADERS: bool = Field(
+        default=False,
+        description="Honour X-Forwarded-For for client IP only when running behind a trusted reverse proxy.",
+    )
+
+    # Rate limits (sliding window, configurable for tests)
+    RATE_LIMIT_REGISTER_PER_HOUR: int = Field(default=5, ge=1)
+    RATE_LIMIT_LOGIN_IP_PER_15M: int = Field(default=10, ge=1)
+    RATE_LIMIT_LOGIN_IDENTIFIER_PER_15M: int = Field(default=5, ge=1)
+    RATE_LIMIT_REFRESH_PER_HOUR: int = Field(default=60, ge=1)
+    RATE_LIMIT_CHANGE_PASSWORD_PER_HOUR: int = Field(default=5, ge=1)
+    RATE_LIMIT_DELETE_ACCOUNT_PER_HOUR: int = Field(default=5, ge=1)
 
     # Database URLs (never printed/logged; optional in non-prod Phase 1/2A startup)
     DATABASE_URL: SecretStr | None = Field(default=None, description="Primary PostgreSQL connection string.")
@@ -52,8 +78,15 @@ class Settings(BaseSettings):
     @classmethod
     def validate_jwt_secret(cls, value: SecretStr) -> SecretStr:
         raw = value.get_secret_value().strip()
-        if not raw:
-            raise ValueError("JWT_SECRET must be set to a non-empty value.")
+        if not raw or len(raw) < 32:
+            raise ValueError("JWT_SECRET must be set to at least 32 characters.")
+        return value
+
+    @field_validator("COOKIE_SAMESITE", mode="before")
+    @classmethod
+    def normalize_cookie_samesite(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
         return value
 
     @field_validator("FRONTEND_ORIGIN")
